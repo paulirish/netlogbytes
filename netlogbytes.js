@@ -1,105 +1,148 @@
-'use strict';
+#!/usr/bin/env node
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import babar from './lib/babar.js';
 
-const fs = require('fs');
-var babar = require('./lib/babar');
-// var Chart = require('cli-chart');
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_TRACE = resolve(__dirname, 'trace_andent.json');
 
-console.log('\n\n\n\n');
+const BYTE_EVENT_NAMES = new Set(['SOCKET_BYTES_RECEIVED', 'UDP_BYTES_RECEIVED']);
+const REQUEST_EVENT_NAMES = new Set(['URL_REQUEST', 'REQUEST_ALIVE']);
 
-const arg = process.argv.slice(2)[0];
-let traceEvents;
+const USAGE = `Usage: netlogbytes [options] [trace.json]
 
-if (!arg) {
-  const trace = require('./trace_andent.json');
-  traceEvents = trace.traceEvents;
-} else {
-  if (!fs.existsSync(arg)) throw new Error(`file (${arg}) not found`);
-  const trace = require(arg);
-  traceEvents = trace.traceEvents || trace;
+Options:
+  -w, --width <cols>    Chart width in columns (default: terminal width or 120)
+  -H, --height <rows>   Chart height in rows (default: 25)
+      --no-color        Render plain ASCII charts
+  -h, --help            Show this help message
+`;
+
+export function extractNetlogSeries(traceEvents) {
+  if (!Array.isArray(traceEvents)) {
+    throw new Error('traceEvents must be an array');
+  }
+
+  const netlogEvents = traceEvents
+    .filter((evt) => evt.cat === 'netlog')
+    .sort((a, b) => a.ts - b.ts);
+
+  if (netlogEvents.length === 0) {
+    throw new Error('no netlog events found in trace');
+  }
+
+  // Matches Chromium's netlog_viewer timeline_view.js event selection
+  const bytesReceivedEvts = netlogEvents.filter((e) => BYTE_EVENT_NAMES.has(e.name));
+  const urlRequestsEvts = netlogEvents.filter((e) => REQUEST_EVENT_NAMES.has(e.name));
+
+  const timeBaseline = (urlRequestsEvts[0] ?? netlogEvents[0]).ts;
+  const normalizeTime = (ts) => (ts - timeBaseline) / 1000;
+
+  const kbytesPts = bytesReceivedEvts
+    .filter((evt) => typeof evt.args?.params?.byte_count === 'number')
+    .map((evt) => [normalizeTime(evt.ts), evt.args.params.byte_count / 1024]);
+
+  let requestCount = 0;
+  const requestsPts = urlRequestsEvts.map((evt) => {
+    if (evt.ph === 'b') requestCount++;
+    else if (evt.ph === 'e') requestCount--;
+    else throw new Error(`unexpected phase "${evt.ph}" on event ${evt.name}`);
+
+    return [normalizeTime(evt.ts), requestCount];
+  });
+
+  let endTime = 0;
+  for (const [t] of kbytesPts) {
+    if (t > endTime) endTime = t;
+  }
+  for (const [t] of requestsPts) {
+    if (t > endTime) endTime = t;
+  }
+
+  return { kbytesPts, requestsPts, endTime };
 }
 
-const netlogEvents = traceEvents
-  .filter(evt => evt.cat === 'netlog')
-  .sort((a, b) => a.ts - b.ts);
+function loadTraceEvents(filePath) {
+  if (!existsSync(filePath)) {
+    throw new Error(`file (${filePath}) not found`);
+  }
 
-if (!netlogEvents.length) throw new Error ('no netlog events found in trace');
+  const raw = readFileSync(filePath, 'utf8');
+  const parsed = JSON.parse(raw);
+  return Array.isArray(parsed) ? parsed : parsed.traceEvents;
+}
 
-// https://cs.chromium.org/chromium/src/third_party/catapult/netlog_viewer/netlog_viewer/timeline_view.js?l=209-212&rcl=88aae3b05111daa5754f6c098e071d7bf330beb4
-const bytesReceivedEvts = netlogEvents.filter(
-  e => e.name === 'SOCKET_BYTES_RECEIVED' || e.name === 'UDP_BYTES_RECEIVED'
-);
-// https://cs.chromium.org/chromium/src/third_party/catapult/netlog_viewer/netlog_viewer/timeline_view.js?l=198-201&rcl=88aae3b05111daa5754f6c098e071d7bf330beb4
-const urlRequestsEvts = netlogEvents.filter(
-  e => e.name === 'URL_REQUEST' || e.name === 'REQUEST_ALIVE'
-);
+function parsePositiveInt(value, flag) {
+  const num = Number.parseInt(value, 10);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`invalid ${flag} value: ${value}`);
+  }
+  return num;
+}
 
+function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      width: { type: 'string', short: 'w' },
+      height: { type: 'string', short: 'H' },
+      'no-color': { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
 
+  if (values.help) {
+    console.log(USAGE);
+    return;
+  }
 
-// const events = urlRequestsEvts;
-// console.log('events found: ', events.length);
-// console.log(events[events.length - 4]);
+  const tracePath = positionals[0] ? resolve(positionals[0]) : DEFAULT_TRACE;
+  const traceEvents = loadTraceEvents(tracePath);
+  const { kbytesPts, requestsPts, endTime } = extractNetlogSeries(traceEvents);
 
+  const width = values.width
+    ? parsePositiveInt(values.width, '--width')
+    : process.stdout.columns || 120;
+  const height = values.height ? parsePositiveInt(values.height, '--height') : 25;
+  const useAscii = values['no-color'] || !process.stdout.isTTY;
 
-// in baseline and put in ms
-const timeBaseline = urlRequestsEvts[0].ts;
-const normalizeTime = ts => (ts - timeBaseline) / 1000;
+  const chartOpts = {
+    width,
+    height,
+    labelWidth: 8,
+    minX: 0,
+    maxX: Math.max(100, Math.ceil(endTime / 100) * 100),
+  };
 
-const kbytesPts = bytesReceivedEvts.map(evt => [normalizeTime(evt.ts), evt.args.params.byte_count / 1024]);
+  console.log();
+  if (kbytesPts.length > 0) {
+    console.log(
+      babar(kbytesPts, {
+        color: useAscii ? 'ascii' : 'green',
+        caption: 'KBytes Received',
+        bucketAgg: 'sum',
+        ...chartOpts,
+      })
+    );
+  }
 
+  if (requestsPts.length > 0) {
+    console.log(
+      babar(requestsPts, {
+        color: useAscii ? 'ascii' : 'cyan',
+        caption: 'Requests',
+        bucketAgg: 'avg',
+        ...chartOpts,
+      })
+    );
+  }
+}
 
-// requests
-let requestCount = 0;
-const requestsPts = urlRequestsEvts.map(evt => {
-  if (evt.ph === 'b') requestCount++;
-  else if (evt.ph === 'e') requestCount--;
-  else throw new Error('unexpected phase');
+const isEntrypoint =
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-  return [normalizeTime(evt.ts), requestCount];
-});
-
-const endTime = [...kbytesPts, ...requestsPts].reduce((max, val) => max = Math.max(max, val[0]), 0);
-
-  // `ResourceReceivedData` is isntrumented in blink and up there the data is received in 65K chunks... very different from what netstack is reporting
-  // so its not very useful.. the netlog data is far more precise.
-
-//   // {"pid":82724,"tid":775,"ts":2501412236447,"ph":"I","cat":"devtools.timeline","name":"ResourceReceivedData","s":"t","tts":22381096,"args":{"data":{"requestId":"0CA79BD4942F7524FC5E1DACB0B2D86A","frame":"0EC9F7CAE4ACB0ADE0F324AAB406150B","encodedDataLength":65536.0}}},
-// const receivedDataEvts = trace.traceEvents.filter(e => e.name === 'ResourceReceivedData');
-// const cdtBytesPts = receivedDataEvts.map(evt => [normalizeTime(evt.ts), evt.args.data.encodedDataLength]);
-
-// console.log(
-//   babar(cdtBytesPts, {
-//     caption: 'CDT Bytes Received',
-//     bucketAgg: 'sum',
-//     width: process.stdout.columns - 10,
-//     height: 25,
-//   })
-//   );
-
-const width = process.stdout.columns;
-if (width === 0) throw new Error('ZERO COLUMNS WIDTH  WTF');
-
-const opts = {
-  width: process.stdout.columns,
-  height: 25,
-  minX: 0,
-  maxX: Math.ceil(endTime / 100) * 100,
-};
-
-console.log(
-  babar(kbytesPts, {
-    color: 'green',
-    caption: 'KBytes Received',
-    bucketAgg: 'sum',
-    ...opts
-  })
-);
-
-  // plot requests
-console.log(
-    babar(requestsPts, {
-    color: 'cyan',
-    caption: 'Requests',
-    bucketAgg: 'avg',
-    ...opts
-  })
-);
+if (isEntrypoint) {
+  main();
+}

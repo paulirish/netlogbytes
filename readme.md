@@ -1,17 +1,38 @@
+# netlogbytes
 
-to use:
+Render Chrome `netlog` trace bytes received and active requests as aligned terminal charts. Zero runtime dependencies; requires Node.js 22+.
 
-- zoom your terminal out a bit. otherwise babar charting gets really cranky
-- capture a trace with the netlog category
-- `node netlogbytes.js ~/path/file.trace.json`
+## Usage
 
-you can also just run `node netlogbytes.js` on its own to use an example trace.
+Capture a Chrome trace with the `netlog` category, then run:
+
+```sh
+node netlogbytes.js ~/path/file.trace.json
+```
+
+Or run with no arguments to use the bundled `trace_andent.json` example trace:
+
+```sh
+node netlogbytes.js
+```
+
+### Options
+
+```text
+-w, --width <cols>    Chart width in columns (default: terminal width or 120)
+-H, --height <rows>   Chart height in rows (default: 25)
+    --no-color        Render plain ASCII charts
+-h, --help            Show this help message
+```
+
+## Tests
+
+```sh
+npm test
+```
 
 ---------------
 
-these numbers do match up with what netlog viewer indicate.
-
+These numbers match up with what Chromium's NetLog Viewer indicates.
 
 ![image](https://user-images.githubusercontent.com/39191/62235750-76194a00-b382-11e9-8f95-899b20d33418.png)
-
-

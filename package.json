@@ -1,16 +1,25 @@
 {
   "name": "netlogbytes",
-  "version": "1.0.0",
-  "description": "",
+  "version": "2.0.0",
+  "description": "Render Chrome netlog trace bytes received and active requests as terminal charts",
+  "type": "module",
   "main": "netlogbytes.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "bin": {
+    "netlogbytes": "./netlogbytes.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "dependencies": {
-    "babar": "^0.2.0",
-    "cli-chart": "^0.3.1"
-  }
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node netlogbytes.js",
+    "test": "node --test"
+  },
+  "keywords": [
+    "chrome",
+    "netlog",
+    "trace",
+    "cli",
+    "chart"
+  ],
+  "license": "ISC"
 }
