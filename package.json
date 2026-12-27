@@ -7,12 +7,21 @@
   "bin": {
     "netlogbytes": "./netlogbytes.js"
   },
+  "files": [
+    "netlogbytes.js",
+    "lib/",
+    "readme.md"
+  ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "start": "node netlogbytes.js",
     "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/paulirish/netlogbytes.git"
   },
   "keywords": [
     "chrome",
@@ -21,5 +30,6 @@
     "cli",
     "chart"
   ],
+  "author": "Paul Irish",
   "license": "ISC"
 }

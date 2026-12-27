@@ -1,9 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
-import { extractNetlogSeries } from '../netlogbytes.js';
+import { gzipSync } from 'node:zlib';
+import { extractNetlogSeries, loadTraceEvents } from '../netlogbytes.js';
 import babar from '../lib/babar.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -57,6 +60,24 @@ describe('extractNetlogSeries', () => {
   });
 });
 
+describe('loadTraceEvents', () => {
+  it('loads both plain JSON and gzipped JSON trace files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'netlogbytes-test-'));
+    try {
+      const payload = JSON.stringify({ traceEvents: [{ cat: 'netlog', ts: 1 }] });
+      const jsonPath = join(dir, 'trace.json');
+      const gzPath = join(dir, 'trace.json.gz');
+      writeFileSync(jsonPath, payload);
+      writeFileSync(gzPath, gzipSync(payload));
+
+      assert.deepEqual(loadTraceEvents(jsonPath), [{ cat: 'netlog', ts: 1 }]);
+      assert.deepEqual(loadTraceEvents(gzPath), [{ cat: 'netlog', ts: 1 }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('babar', () => {
   it('returns empty string for empty points', () => {
     assert.equal(babar([]), '');
@@ -88,6 +109,32 @@ describe('babar', () => {
     assert.match(out, /Flat/);
     assert.doesNotMatch(out, /NaN|Infinity/);
   });
+
+  it('honors minY and maxY overrides', () => {
+    const out = babar(
+      [
+        [0, 10],
+        [50, 20],
+      ],
+      { width: 40, height: 8, color: 'ascii', minY: 0, maxY: 100 }
+    );
+    assert.match(out, /^\s*100\s/m);
+    assert.match(out, /^\s*0\s/m);
+  });
+
+  it('computes yFractions from post-bucketized sum range', () => {
+    // 200 small points in one bucket sum to 200, so Y labels should be integers (no decimals)
+    const points = Array.from({ length: 200 }, (_, i) => [i * 0.001, 1]);
+    points.push([100, 0]);
+    const out = babar(points, {
+      width: 40,
+      height: 8,
+      color: 'ascii',
+      bucketAgg: 'sum',
+    });
+    assert.match(out, /^\s*200\s/m);
+    assert.doesNotMatch(out, /200\.0/);
+  });
 });
 
 describe('CLI', () => {
@@ -97,7 +144,7 @@ describe('CLI', () => {
     assert.match(out, /--width/);
   });
 
-  it('renders both charts for the bundled example trace', () => {
+  it('renders both charts for the bundled gzipped example trace', () => {
     const out = execFileSync(
       process.execPath,
       [CLI_PATH, '--width', '80', '--height', '12', '--no-color'],
@@ -106,5 +153,13 @@ describe('CLI', () => {
     assert.match(out, /KBytes Received/);
     assert.match(out, /Requests/);
     assert.doesNotMatch(out, /NaN|Infinity/);
+  });
+
+  it('prints a clean error message and exits 1 for missing files', () => {
+    const res = spawnSync(process.execPath, [CLI_PATH, '/nonexistent/trace.json'], {
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /^netlogbytes: file .* not found\n$/);
   });
 });

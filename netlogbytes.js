@@ -1,22 +1,23 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import babar from './lib/babar.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_TRACE = resolve(__dirname, 'trace_andent.json');
+const DEFAULT_TRACE = resolve(__dirname, 'trace_andent.json.gz');
 
 const BYTE_EVENT_NAMES = new Set(['SOCKET_BYTES_RECEIVED', 'UDP_BYTES_RECEIVED']);
 const REQUEST_EVENT_NAMES = new Set(['URL_REQUEST', 'REQUEST_ALIVE']);
 
-const USAGE = `Usage: netlogbytes [options] [trace.json]
+const USAGE = `Usage: netlogbytes [options] [trace.json | trace.json.gz]
 
 Options:
   -w, --width <cols>    Chart width in columns (default: terminal width or 120)
   -H, --height <rows>   Chart height in rows (default: 25)
-      --no-color        Render plain ASCII charts
+      --no-color        Render plain ASCII charts (also honors NO_COLOR)
   -h, --help            Show this help message
 `;
 
@@ -64,12 +65,14 @@ export function extractNetlogSeries(traceEvents) {
   return { kbytesPts, requestsPts, endTime };
 }
 
-function loadTraceEvents(filePath) {
+export function loadTraceEvents(filePath) {
   if (!existsSync(filePath)) {
     throw new Error(`file (${filePath}) not found`);
   }
 
-  const raw = readFileSync(filePath, 'utf8');
+  const buf = readFileSync(filePath);
+  const isGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  const raw = isGzip ? gunzipSync(buf).toString('utf8') : buf.toString('utf8');
   const parsed = JSON.parse(raw);
   return Array.isArray(parsed) ? parsed : parsed.traceEvents;
 }
@@ -82,7 +85,7 @@ function parsePositiveInt(value, flag) {
   return num;
 }
 
-function main() {
+function run() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -106,7 +109,8 @@ function main() {
     ? parsePositiveInt(values.width, '--width')
     : process.stdout.columns || 120;
   const height = values.height ? parsePositiveInt(values.height, '--height') : 25;
-  const useAscii = values['no-color'] || !process.stdout.isTTY;
+  const noColorEnv = Boolean(process.env.NO_COLOR);
+  const useAscii = values['no-color'] || noColorEnv || !process.stdout.isTTY;
 
   const chartOpts = {
     width,
@@ -140,9 +144,24 @@ function main() {
   }
 }
 
-const isEntrypoint =
-  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function main() {
+  try {
+    run();
+  } catch (err) {
+    console.error(`netlogbytes: ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
+  }
+}
 
-if (isEntrypoint) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main();
 }
